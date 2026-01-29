@@ -5,15 +5,19 @@
 
 参考 Access_wechat_article 的流程设计：
 - 功能1：爬取单篇文章
-- 功能2：获取公众号主页URL（用于后续抓包）
-- 功能3：获取公众号已发布的文章列表（需要token，保存列表）
-- 功能4：批量下载公众号文章内容（从功能3保存的列表读取并批量爬取）
+- 功能2：获取公众号已发布的文章列表（需要token，保存列表）
+- 功能3：批量下载公众号文章内容（从功能2保存的列表读取并批量爬取）
+- 功能4：获取已爬取文章的详细信息（阅读量、点赞数等，需要token）
 """
 
 import os
 import json
 from pathlib import Path
 from official_account_crawler import WeChatNewsCrawler, BatchCrawler, ArticleListFetcher
+from official_account_crawler.details_storage import ArticleDetailsStorage
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 # 数据存储目录
@@ -227,32 +231,6 @@ def batch_download_articles():
     format_choice = input("请输入数字（1或2，默认1）: ").strip() or "1"
     save_format = "csv" if format_choice == "2" else "json"
     
-    # 询问是否获取文章详细信息（阅读量、点赞数等）
-    print("\n是否获取文章详细信息（阅读量、点赞数、转发数等）？")
-    print("⚠ 重要提示：")
-    print("   - 获取详细信息需要Token（需通过Reqable抓包获取）")
-    print("   - 获取详细信息会显著增加爬取时间（每篇文章额外3-7秒延时）")
-    print("   - 获取详细信息会增加账号被封禁的风险（需要调用微信后台API）")
-    print("   - 建议：如果只需要文章内容，建议选择'否'以降低风险并加快速度")
-    print("1. 是（需要提供Token URL，会增加时间和风险）")
-    print("2. 否（默认，推荐）")
-    details_choice = input("请输入数字（1或2，默认2）: ").strip() or "2"
-    enable_details = (details_choice == "1")
-    
-    # 如果需要获取详细信息，询问Token URL
-    token_url = None
-    if enable_details:
-        print("\n【获取详细信息需要Token】")
-        print("请按照以下步骤操作：")
-        print("1. 打开Reqable抓包工具，开始抓包")
-        print("2. 在微信PC端打开公众号主页（使用功能2获取的主页URL）")
-        print("3. 在Reqable中找到请求URL（包含 __biz, uin, key, pass_ticket 参数）")
-        print("4. 复制完整URL")
-        token_url = input("\n请输入从Reqable中复制的Token URL: ").strip()
-        if not token_url:
-            print("⚠ Token URL为空，将跳过详细信息获取")
-            enable_details = False
-    
     # 过滤有效的文章（必须有URL）
     valid_articles = [article for article in articles if article.get("url")]
     if not valid_articles:
@@ -262,11 +240,7 @@ def batch_download_articles():
     print(f"\n开始批量爬取 {len(valid_articles)} 篇文章...")
     print("（程序会自动跳过已爬取的文章，支持断点续传）")
     print(f"（文章内容将保存到: {ARTICLES_PATH}/ 目录）")
-    if enable_details:
-        print(f"（详细信息将保存到: {ARTICLES_PATH}/article_details.{save_format}）")
-        print("⚠ 注意：由于需要获取详细信息，爬取时间会显著增加（每篇文章额外3-7秒）")
-    else:
-        print("（程序已自动添加延时，避免请求过快被封禁）")
+    print("（程序已自动添加延时，避免请求过快被封禁）")
     print("（这将需要一些时间，请耐心等待...）")
     
     try:
@@ -274,15 +248,9 @@ def batch_download_articles():
             save_path=ARTICLES_PATH + "/", 
             save_format=save_format,
             lists_path=LISTS_PATH,
-            enable_details=enable_details
+            enable_details=False  # 功能3不再获取详细信息
         )
         
-        # 如果启用了详细信息，设置token
-        if enable_details and token_url:
-            if not batch_crawler.set_token(token_url):
-                print("⚠ Token URL解析失败，将跳过详细信息获取")
-                batch_crawler.enable_details = False
-                batch_crawler.details_storage = None
         results = batch_crawler.crawl_by_article_list(valid_articles, delay_between_articles=1.5)
         
         # 统计结果
@@ -291,11 +259,6 @@ def batch_download_articles():
         failed_count = sum(1 for r in results if r.get("status") == "failed")
         
         print(f"\n数据已保存到 {ARTICLES_PATH}/ 目录（格式: {save_format}）")
-        
-        # 如果获取了详细信息，显示保存路径
-        if enable_details and batch_crawler.details_storage:
-            details_file = batch_crawler.details_storage.get_file_path()
-            print(f"详细信息已保存到: {details_file}")
         
         # 显示失败的URL（如果有）
         if failed_count > 0:
@@ -323,10 +286,195 @@ def batch_download_articles():
                 if len(other_failed_items) > 5:
                     print(f"  ... 还有 {len(other_failed_items) - 5} 个失败的文章，请查看 {FAILED_URLS_FILE} 了解详情")
         
+        print("\n提示: 如果需要获取这些文章的详细信息（阅读量、点赞数等），可以使用功能4")
+        
     except Exception as e:
         print(f"\n✗ 批量爬取失败: {str(e)}")
         import traceback
         traceback.print_exc()
+
+
+def fetch_article_details():
+    """功能4: 单独获取已爬取文章的详细信息（阅读量、点赞数等）"""
+    print("\n" + "=" * 60)
+    print("功能4: 获取已爬取文章的详细信息")
+    print("=" * 60)
+    
+    # 检查文章文件是否存在
+    articles_json = os.path.join(ARTICLES_PATH, "articles.json")
+    articles_csv = os.path.join(ARTICLES_PATH, "articles.csv")
+    
+    if not os.path.exists(articles_json) and not os.path.exists(articles_csv):
+        print("\n✗ 未找到已爬取的文章文件！")
+        print(f"请先使用功能3批量爬取文章（文件应保存在: {ARTICLES_PATH}/articles.json 或 articles.csv）")
+        return
+    
+    # 确定文件格式
+    save_format = "json" if os.path.exists(articles_json) else "csv"
+    articles_file = articles_json if save_format == "json" else articles_csv
+    
+    print(f"\n已找到文章文件: {articles_file}")
+    
+    # 读取已爬取的文章
+    articles = []
+    try:
+        if save_format == "json":
+            with open(articles_file, "r", encoding="utf-8") as f:
+                articles = json.load(f)
+        else:  # csv
+            import csv
+            with open(articles_file, "r", encoding="utf-8-sig", newline="") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    articles.append({
+                        "news_id": row.get("文章ID", ""),
+                        "title": row.get("标题", ""),
+                        "news_url": row.get("文章URL", ""),
+                        "publish_time": row.get("发布时间", ""),
+                    })
+        
+        if not articles:
+            print("\n✗ 文章文件为空！")
+            return
+    except Exception as e:
+        print(f"\n✗ 读取文章文件失败: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return
+    
+    print(f"\n已找到 {len(articles)} 篇已爬取的文章")
+    
+    # 询问Token URL
+    print("\n【获取详细信息需要Token】")
+    print("⚠ 重要提示：")
+    print("   - 获取详细信息需要Token（需通过Reqable抓包获取）")
+    print("   - 获取详细信息会显著增加时间（每篇文章3-7秒延时）")
+    print("   - 获取详细信息会增加账号被封禁的风险（需要调用微信后台API）")
+    print("\n请按照以下步骤操作：")
+    print("1. 打开Reqable抓包工具，开始抓包")
+    print("2. 在微信PC端打开公众号主页（使用功能2获取的主页URL）")
+    print("3. 在Reqable中找到请求URL（包含 __biz, uin, key, pass_ticket 参数）")
+    print("4. 复制完整URL")
+    token_url = input("\n请输入从Reqable中复制的Token URL: ").strip()
+    if not token_url:
+        print("✗ Token URL不能为空")
+        return
+    
+    # 初始化详细信息获取器
+    try:
+        fetcher = ArticleListFetcher()
+        if not fetcher.parse_token_from_url(token_url):
+            print("✗ Token URL解析失败，请检查URL格式是否正确")
+            return
+    except Exception as e:
+        print(f"\n✗ Token解析失败: {str(e)}")
+        return
+    
+    # 初始化详细信息存储管理器
+    details_storage = ArticleDetailsStorage(ARTICLES_PATH, save_format)
+    
+    # 检查已存在的详细信息（用于断点续传）
+    existing_details = set()
+    try:
+        details_file = details_storage.get_file_path()
+        if details_file.exists():
+            if save_format == "json":
+                with open(details_file, "r", encoding="utf-8") as f:
+                    existing = json.load(f)
+                    existing_details = {item.get("article_id") for item in existing if item.get("article_id")}
+            else:  # csv
+                import csv
+                with open(details_file, "r", encoding="utf-8-sig", newline="") as f:
+                    reader = csv.DictReader(f)
+                    existing_details = {row.get("文章ID") for row in reader if row.get("文章ID")}
+            
+            if existing_details:
+                print(f"\n已找到 {len(existing_details)} 篇已有详细信息的文章，将自动跳过")
+    except Exception as e:
+        logger.warning(f"读取已有详细信息失败: {str(e)}")
+    
+    print(f"\n开始获取 {len(articles)} 篇文章的详细信息...")
+    print("（程序会自动跳过已有详细信息的文章，支持断点续传）")
+    print(f"（详细信息将保存到: {details_file}）")
+    print("⚠ 注意：由于需要调用微信API，每篇文章需要3-7秒延时，请耐心等待...")
+    
+    # 导入爬虫用于获取HTML
+    from official_account_crawler import WeChatNewsCrawler
+    
+    success_count = 0
+    skipped_count = 0
+    failed_count = 0
+    
+    for idx, article in enumerate(articles, 1):
+        article_id = article.get("news_id") or article.get("文章ID", "")
+        article_url = article.get("news_url") or article.get("文章URL", "")
+        article_title = article.get("title") or article.get("标题", "未知标题")
+        publish_time = article.get("publish_time") or article.get("发布时间", "")
+        
+        if not article_url:
+            print(f"\n[{idx}/{len(articles)}] ⚠ 跳过: {article_title} (无URL)")
+            failed_count += 1
+            continue
+        
+        # 检查是否已有详细信息（断点续传）
+        if article_id and article_id in existing_details:
+            print(f"\n[{idx}/{len(articles)}] ⏭ 跳过（已有详细信息）: {article_title}")
+            skipped_count += 1
+            continue
+        
+        try:
+            print(f"\n[{idx}/{len(articles)}] 正在获取: {article_title}")
+            
+            # 获取文章HTML内容
+            crawler = WeChatNewsCrawler(article_url, save_path="temp/")
+            html_content = crawler.fetch_content()
+            
+            # 获取详细信息
+            details_info = fetcher.get_article_details(article_url, article_title, html_content)
+            
+            if details_info:
+                # 保存详细信息
+                details_storage.append_details(
+                    article_id,
+                    article_title,
+                    article_url,
+                    publish_time,
+                    details_info
+                )
+                
+                read_num = details_info.get("read_num", 0)
+                like_num = details_info.get("like_num", 0)
+                print(f"  ✓ 成功: 阅读量={read_num}, 点赞数={like_num}")
+                success_count += 1
+            else:
+                print(f"  ✗ 失败: 无法获取详细信息（可能是token过期或请求被限制）")
+                failed_count += 1
+                
+        except Exception as e:
+            print(f"  ✗ 失败: {str(e)}")
+            failed_count += 1
+            import traceback
+            logger.error(f"获取文章详细信息失败: {str(e)}\n{traceback.format_exc()}")
+    
+    # 显示统计结果
+    print(f"\n" + "=" * 60)
+    print(f"获取完成统计:")
+    print(f"  ✓ 成功: {success_count} 篇")
+    if skipped_count > 0:
+        print(f"  ⏭ 跳过（已有）: {skipped_count} 篇")
+    print(f"  ✗ 失败: {failed_count} 篇")
+    print(f"  总计: {len(articles)} 篇")
+    print("=" * 60)
+    
+    print(f"\n详细信息已保存到: {details_file}")
+    
+    if failed_count > 0:
+        print(f"\n⚠ 有 {failed_count} 篇文章获取详细信息失败")
+        print("   可能的原因：")
+        print("   - Token已过期，需要重新获取Token")
+        print("   - 请求过于频繁，被微信限制")
+        print("   - 网络问题或文章URL无效")
+        print("\n   建议：稍后重新运行功能4，程序会自动跳过已成功获取的文章")
 
 
 def main():
@@ -343,6 +491,7 @@ def main():
   1. 爬取单篇文章
   2. 获取公众号已发布的文章列表（需要Reqable抓包获取Token）
   3. 批量下载公众号文章内容（需要先执行功能2）
+  4. 获取已爬取文章的详细信息（阅读量、点赞数等，需要Token）
 
   0. 退出程序
 
@@ -350,7 +499,7 @@ def main():
     
     while True:
         print(menu_text)
-        choice = input("请输入功能数字（0-3）: ").strip()
+        choice = input("请输入功能数字（0-4）: ").strip()
         
         if choice == "1":
             crawl_single_article()
@@ -364,6 +513,11 @@ def main():
             
         elif choice == "3":
             batch_download_articles()
+            input("\n按回车键返回主菜单...")
+            print()
+            
+        elif choice == "4":
+            fetch_article_details()
             input("\n按回车键返回主菜单...")
             print()
             

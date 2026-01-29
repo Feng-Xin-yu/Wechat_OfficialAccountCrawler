@@ -429,8 +429,13 @@ class BatchCrawler:
                                 details_info
                             )
                             print(f"    - 阅读量: {details_info.get('read_num', 0)}, 点赞数: {details_info.get('like_num', 0)}")
+                        else:
+                            # 如果返回None，说明获取失败（可能是token过期或请求被限制）
+                            logger.warning(f"获取文章详细信息失败，返回None（可能是token过期或请求被限制）")
+                            print(f"    ⚠ 无法获取详细信息（可能是token过期，需要重新获取token）")
                     except Exception as e:
                         logger.warning(f"获取文章详细信息失败: {str(e)}")
+                        print(f"    ⚠ 获取详细信息时发生异常: {str(e)}")
 
                 # 显示爬取成功信息
                 text_count = len(result.texts)

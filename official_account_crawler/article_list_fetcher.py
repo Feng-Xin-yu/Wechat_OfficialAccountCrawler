@@ -470,6 +470,22 @@ class ArticleListFetcher:
             response_text = self.fetcher.fetch(request)
             response_json = json.loads(response_text)
 
+            # 检查API响应是否包含错误
+            base_resp = response_json.get("base_resp", {})
+            if base_resp:
+                ret = base_resp.get("ret", 0)
+                if ret != 0:
+                    err_msg = base_resp.get("err_msg", "未知错误")
+                    logger.warning(f"API返回错误: ret={ret}, err_msg={err_msg}")
+                    logger.debug(f"完整响应: {response_text[:500]}")
+                    return None
+
+            # 检查是否有appmsgstat字段（关键数据字段）
+            if "appmsgstat" not in response_json:
+                logger.warning(f"API响应中缺少appmsgstat字段，可能获取失败")
+                logger.debug(f"响应内容: {response_text[:500]}")
+                return None
+
             # 提取数据（使用jsonpath或直接访问）
             try:
                 import jsonpath
@@ -479,17 +495,26 @@ class ArticleListFetcher:
                 share_num = jsonpath.jsonpath(response_json, "$..share_num")
                 show_read = jsonpath.jsonpath(response_json, "$..show_read")
 
-                read_num = read_num[0] if read_num and read_num[0] else 0
-                like_num = like_num[0] if like_num and like_num[0] else 0
-                share_num = share_num[0] if share_num and share_num[0] else 0
-                show_read = show_read[0] if show_read and show_read[0] else 0
+                read_num = read_num[0] if read_num and read_num[0] is not None else 0
+                like_num = like_num[0] if like_num and like_num[0] is not None else 0
+                share_num = share_num[0] if share_num and share_num[0] is not None else 0
+                show_read = show_read[0] if show_read and show_read[0] is not None else 0
             except (ImportError, Exception):
                 # 如果没有jsonpath，尝试直接访问
                 appmsgstat = response_json.get("appmsgstat", {})
+                if not appmsgstat:
+                    logger.warning(f"API响应中appmsgstat为空，可能获取失败")
+                    logger.debug(f"响应内容: {response_text[:500]}")
+                    return None
+                    
                 read_num = appmsgstat.get("read_num", 0)
                 like_num = appmsgstat.get("old_like_num", 0)
                 share_num = appmsgstat.get("share_num", 0)
                 show_read = appmsgstat.get("show_read", 0)
+                
+                # 如果所有数据都是0或None，且没有其他信息，可能是获取失败
+                # 但这不能作为判断标准，因为有些文章确实可能是0
+                # 所以我们只检查是否有appmsgstat字段存在
 
             # 获取评论（可选）
             comments = []
